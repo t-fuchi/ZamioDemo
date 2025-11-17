@@ -52,13 +52,6 @@
             background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
             animation: pulse 1.5s infinite;
         }
-        select {
-            outline: none;
-        }
-        select option {
-            background: #667eea;
-            color: white;
-        }
         @keyframes pulse {
             0%, 100% { transform: scale(1); }
             50% { transform: scale(1.05); }
@@ -98,12 +91,6 @@
     <div class="container">
         <h1>🎤 音声対話システム</h1>
         <button id="toggleBtn">開始</button>
-        <div style="margin: 20px 0;">
-            <label for="voiceSelect" style="margin-right: 10px;">話者:</label>
-            <select id="voiceSelect" style="padding: 8px 12px; border-radius: 5px; border: 2px solid rgba(255,255,255,0.3); background: rgba(255,255,255,0.1); color: white; font-size: 1em; cursor: pointer;">
-                <option value="">読み込み中...</option>
-            </select>
-        </div>
         <div class="status" id="status">ボタンを押して開始してください</div>
         <div class="transcript-box" id="transcriptBox"></div>
         <div class="error" id="error"></div>
@@ -121,10 +108,8 @@
         let lastSpokenText = ''; // 最後に読み上げたテキスト
         let speechUnlocked = false;
         let conversationId = ''; // 会話ID保持用
-        let selectedVoice = null; // 選択された音声
 
         const toggleBtn = document.getElementById('toggleBtn');
-        const voiceSelect = document.getElementById('voiceSelect');
         const statusDiv = document.getElementById('status');
         const transcriptBox = document.getElementById('transcriptBox');
         const errorDiv = document.getElementById('error');
@@ -261,33 +246,8 @@
                 console.log('音声リストが読み込まれました:', voices.length);
                 const japaneseVoices = voices.filter(v => v.lang.startsWith('ja'));
                 console.log('日本語音声:', japaneseVoices.map(v => v.name));
-                
-                // セレクトボックスに日本語音声を追加
-                voiceSelect.innerHTML = '';
-                japaneseVoices.forEach((voice, index) => {
-                    const option = document.createElement('option');
-                    option.value = index;
-                    option.textContent = `${voice.name} (${voice.lang})`;
-                    voiceSelect.appendChild(option);
-                });
-                
-                // デフォルトで最初の音声を選択
-                if (japaneseVoices.length > 0) {
-                    selectedVoice = japaneseVoices[0];
-                }
             };
         }
-        
-        // 音声が選択されたら更新
-        voiceSelect.addEventListener('change', () => {
-            const voices = synthesis.getVoices();
-            const japaneseVoices = voices.filter(v => v.lang.startsWith('ja'));
-            const index = parseInt(voiceSelect.value);
-            if (japaneseVoices[index]) {
-                selectedVoice = japaneseVoices[index];
-                console.log('音声を変更:', selectedVoice.name);
-            }
-        });
 
         // Web Speech API のサポート確認
         if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
@@ -440,16 +400,9 @@
             currentUtterance.pitch = 1.0;
             currentUtterance.volume = 1.0;
             
-            // 選択された音声を使用
-            if (selectedVoice) {
-                currentUtterance.voice = selectedVoice;
-                console.log('使用する音声:', selectedVoice.name);
-            } else {
-                // 選択されていない場合は日本語音声を探す
-                const japaneseVoice = voices.find(voice => voice.lang.startsWith('ja'));
-                if (japaneseVoice) {
-                    currentUtterance.voice = japaneseVoice;
-                }
+            // 日本語音声が見つかれば設定
+            if (japaneseVoice) {
+                currentUtterance.voice = japaneseVoice;
             }
 
             currentUtterance.onstart = () => {
