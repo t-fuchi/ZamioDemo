@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>音声対話システム</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .container {
+            text-align: center;
+            background: rgba(255, 255, 255, 0.1);
+            padding: 40px;
+            border-radius: 20px;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+            max-width: 600px;
+            width: 90%;
+        }
+        h1 {
+            margin-top: 0;
+            font-size: 2em;
+        }
+        #toggleBtn {
+            width: 150px;
+            height: 150px;
+            border-radius: 50%;
+            border: none;
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            font-size: 1.2em;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
+            margin: 20px 0;
+        }
+        #toggleBtn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+        }
+        #toggleBtn.active {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            animation: pulse 1.5s infinite;
+        }
+        select {
+            outline: none;
+        }
+        select option {
+            background: #667eea;
+            color: white;
+        }
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+        }
+        .status {
+            margin: 20px 0;
+            font-size: 1.1em;
+            min-height: 30px;
+        }
+        .transcript-box {
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 10px;
+            padding: 20px;
+            margin-top: 20px;
+            min-height: 100px;
+            max-height: 300px;
+            overflow-y: auto;
+            text-align: left;
+        }
+        .transcript-item {
+            margin: 10px 0;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 5px;
+            border-left: 3px solid #f5576c;
+        }
+        .speaking {
+            border-left-color: #4facfe;
+        }
+        .error {
+            color: #ff6b6b;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎤 音声対話システム</h1>
+        <button id="toggleBtn">開始</button>
+        <div style="margin: 20px 0;">
+            <label for="voiceSelect" style="margin-right: 10px;">話者:</label>
+            <select id="voiceSelect" style="padding: 8px 12px; border-radius: 5px; border: 2px solid rgba(255,255,255,0.3); background: rgba(255,255,255,0.1); color: white; font-size: 1em; cursor: pointer;">
+                <option value="">読み込み中...</option>
+            </select>
+        </div>
+        <div class="status" id="status">ボタンを押して開始してください</div>
+        <div class="transcript-box" id="transcriptBox"></div>
+        <div class="error" id="error"></div>
+    </div>
+
+    <script>
+        let recognition;
+        let synthesis = window.speechSynthesis;
+        let isActive = false;
+        let isSpeaking = false; // TTS発話中フラグ
+        let isRecognitionRunning = false; // 音声認識の実行状態
+        let currentUtterance = null;
+        let silenceTimer = null;
+        let lastTranscript = '';
+        let lastSpokenText = ''; // 最後に読み上げたテキスト
+        let speechUnlocked = false;
+        let conversationId = ''; // 会話ID保持用
+        let selectedVoice = null; // 選択された音声
+
+        const toggleBtn = document.getElementById('toggleBtn');
+        const voiceSelect = document.getElementById('voiceSelect');
+        const statusDiv = document.getElementById('status');
+        const transcriptBox = document.getElementById('transcriptBox');
+        const errorDiv = document.getElementById('error');
+
+        // 2つのテキストが類似しているかチェック
+        function isSimilarText(text1, text2) {
+            // 両方を正規化（空白削除、小文字化）
+            const normalize = (text) => text.replace(/\s+/g, '').toLowerCase();
+            const norm1 = normalize(text1);
+            const norm2 = normalize(text2);
+            
+            // 完全一致
+            if (norm1 === norm2) return true;
+            
+            // どちらかがもう一方を含む（部分一致）
+            if (norm1.includes(norm2) || norm2.includes(norm1)) {
+                // 短い方が長い方の70%以上の長さなら類似とみなす
+                const shorter = Math.min(norm1.length, norm2.length);
+                const longer = Math.max(norm1.length, norm2.length);
+                return shorter / longer > 0.7;
+            }
+            
+            return false;
+        }
+        function unlockSpeech() {
+            if (speechUnlocked) return Promise.resolve();
+            
+            return new Promise((resolve) => {
+                // Web Audio APIで無音を再生してオーディオシステムを起動
+                try {
+                    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    const oscillator = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    
+                    oscillator.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    
+                    gainNode.gain.value = 0; // 完全に無音
+                    oscillator.frequency.value = 440;
+                    oscillator.start(audioCtx.currentTime);
+                    oscillator.stop(audioCtx.currentTime + 0.01);
+                    
+                    setTimeout(() => {
+                        audioCtx.close();
+                        speechUnlocked = true;
+                        resolve();
+                    }, 100);
+                } catch (e) {
+                    console.warn('Web Audio API初期化失敗:', e);
+                    speechUnlocked = true;
+                    resolve();
+                }
+            });
+        }
+
+        // 外部APIにメッセージを送信
+        async function sendToAPI(query) {
+            try {
+                // API呼び出し開始時点でフラグを立てる（音声認識は停止しない）
+                isSpeaking = true;
+                console.log('API呼び出し開始、isSpeaking=true:', query);
+                statusDiv.textContent = '💭 考え中...';
+                
+                const response = await fetch('https://api.dify.ai/v1/chat-messages', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': 'Bearer app-5CYFC0lNvbgjrsMmg6WyPiJR',
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        inputs: { password: "zamio" },
+                        query: query,
+                        response_mode: "streaming",
+                        conversation_id: conversationId,
+                        user: "abc-123",
+                        files: []
+                    })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API Error: ${response.status}`);
+                }
+
+                // ストリーミングレスポンスを処理
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let message = '';
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop() || ''; // 最後の不完全な行を保持
+
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(line.slice(6));
+                                
+                                if (data.event === 'message') {
+                                    message += data.answer;
+                                } else if (data.event === 'message_end') {
+                                    // conversation_idを保存
+                                    if (data.conversation_id) {
+                                        conversationId = data.conversation_id;
+                                    }
+                                }
+                            } catch (e) {
+                                console.warn('JSON parse error:', e);
+                            }
+                        }
+                    }
+                }
+
+                console.log('API応答受信完了、メッセージ長:', message.length);
+                return message;
+            } catch (error) {
+                console.error('API Error:', error);
+                errorDiv.textContent = `API エラー: ${error.message}`;
+                isSpeaking = false;
+                console.log('APIエラー、isSpeaking=false');
+                return null;
+            }
+        }
+
+        // 音声リストを初期化（ブラウザによって必要）
+        synthesis.getVoices();
+        if (speechSynthesis.onvoiceschanged !== undefined) {
+            speechSynthesis.onvoiceschanged = () => {
+                const voices = synthesis.getVoices();
+                console.log('音声リストが読み込まれました:', voices.length);
+                const japaneseVoices = voices.filter(v => v.lang.startsWith('ja'));
+                console.log('日本語音声:', japaneseVoices.map(v => v.name));
+                
+                // セレクトボックスに日本語音声を追加
+                voiceSelect.innerHTML = '';
+                japaneseVoices.forEach((voice, index) => {
+                    const option = document.createElement('option');
+                    option.value = index;
+                    option.textContent = `${voice.name} (${voice.lang})`;
+                    voiceSelect.appendChild(option);
+                });
+                
+                // デフォルトで最初の音声を選択
+                if (japaneseVoices.length > 0) {
+                    selectedVoice = japaneseVoices[0];
+                }
+            };
+        }
+        
+        // 音声が選択されたら更新
+        voiceSelect.addEventListener('change', () => {
+            const voices = synthesis.getVoices();
+            const japaneseVoices = voices.filter(v => v.lang.startsWith('ja'));
+            const index = parseInt(voiceSelect.value);
+            if (japaneseVoices[index]) {
+                selectedVoice = japaneseVoices[index];
+                console.log('音声を変更:', selectedVoice.name);
+            }
+        });
+
+        // Web Speech API のサポート確認
+        if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+            errorDiv.textContent = '⚠️ このブラウザは音声認識に対応していません';
+            toggleBtn.disabled = true;
+        }
+
+        // 音声認識の初期化
+        function initRecognition() {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognition();
+            recognition.lang = 'ja-JP';
+            recognition.continuous = true;
+            recognition.interimResults = true;
+
+            recognition.onstart = () => {
+                statusDiv.textContent = '🎤 聞いています...';
+                isRecognitionRunning = true;
+                console.log('音声認識開始');
+            };
+
+            recognition.onresult = (event) => {
+                // TTS発話中は音声認識の結果を無視
+                if (isSpeaking) {
+                    console.log('TTS発話中のため音声認識を無視');
+                    return;
+                }
+                
+                clearTimeout(silenceTimer);
+                
+                let interimTranscript = '';
+                let finalTranscript = '';
+
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    const transcript = event.results[i][0].transcript;
+                    if (event.results[i].isFinal) {
+                        finalTranscript += transcript;
+                    } else {
+                        interimTranscript += transcript;
+                    }
+                }
+
+                if (finalTranscript) {
+                    // 再度TTSフラグをチェック（タイミング問題対策）
+                    if (isSpeaking) {
+                        console.log('finalTranscript取得時にTTS中を検出、無視');
+                        return;
+                    }
+                    
+                    // 短すぎるフレーズを無視（誤認識対策）
+                    if (finalTranscript.trim().length < 3) {
+                        console.log('短すぎるフレーズを無視:', finalTranscript);
+                        return;
+                    }
+                    
+                    // 最後に読み上げたテキストと類似している場合は無視（ループ対策）
+                    if (lastSpokenText && isSimilarText(finalTranscript, lastSpokenText)) {
+                        console.log('最後の読み上げと類似しているため無視:', finalTranscript);
+                        return;
+                    }
+                    
+                    lastTranscript = finalTranscript;
+                    addTranscript(finalTranscript, 'user');
+                    
+                    // 音声が途切れるのを待つ(1.5秒の沈黙)
+                    silenceTimer = setTimeout(async () => {
+                        // タイマー発火時にも再度チェック
+                        if (lastTranscript && isActive && !isSpeaking) {
+                            // APIに送信して応答を取得
+                            const response = await sendToAPI(lastTranscript);
+                            if (response) {
+                                speakText(response);
+                            } else {
+                                // APIエラー時はフラグをリセット
+                                isSpeaking = false;
+                            }
+                            lastTranscript = '';
+                        } else {
+                            console.log('タイマー発火時にTTS中を検出、処理をスキップ');
+                        }
+                    }, 1500);
+                }
+
+                if (interimTranscript) {
+                    statusDiv.textContent = `🎤 ${interimTranscript}`;
+                }
+            };
+
+            recognition.onerror = (event) => {
+                console.error('音声認識エラー:', event.error);
+                if (event.error === 'no-speech') {
+                    // 無音エラーは無視して継続
+                    console.log('無音エラーを無視');
+                    return;
+                }
+                if (event.error === 'aborted') {
+                    // 中断エラーも無視
+                    console.log('中断エラーを無視');
+                    return;
+                }
+                errorDiv.textContent = `エラー: ${event.error}`;
+            };
+
+            recognition.onend = () => {
+                isRecognitionRunning = false;
+                console.log('recognition.onend: isActive=', isActive, 'isSpeaking=', isSpeaking);
+                
+                // TTS中でなく、かつアクティブな場合のみ自動再起動
+                if (isActive && !isSpeaking) {
+                    setTimeout(() => {
+                        if (isActive && !isSpeaking && !isRecognitionRunning) {
+                            try {
+                                recognition.start();
+                                console.log('音声認識を自動再起動しました（onend）');
+                            } catch (e) {
+                                console.error('自動再起動エラー:', e);
+                            }
+                        }
+                    }, 100);
+                }
+            };
+        }
+
+        // テキストを音声で読み上げ
+        async function speakText(text) {
+            // 最初の呼び出し時はアンロック
+            if (!speechUnlocked) {
+                await unlockSpeech();
+            }
+            
+            // 既存の発話を停止
+            synthesis.cancel();
+
+            // cancelの処理完了を待つ
+            await new Promise(resolve => setTimeout(resolve, 100));
+            
+            // 利用可能な音声を取得
+            const voices = synthesis.getVoices();
+            const japaneseVoice = voices.find(voice => voice.lang.startsWith('ja'));
+            
+            if (voices.length === 0) {
+                console.warn('音声が読み込まれていません。少し待ってから再試行します...');
+                setTimeout(() => speakText(text), 100);
+                return;
+            }
+
+            currentUtterance = new SpeechSynthesisUtterance(text);
+            currentUtterance.lang = 'ja-JP';
+            currentUtterance.rate = 1.0;
+            currentUtterance.pitch = 1.0;
+            currentUtterance.volume = 1.0;
+            
+            // 選択された音声を使用
+            if (selectedVoice) {
+                currentUtterance.voice = selectedVoice;
+                console.log('使用する音声:', selectedVoice.name);
+            } else {
+                // 選択されていない場合は日本語音声を探す
+                const japaneseVoice = voices.find(voice => voice.lang.startsWith('ja'));
+                if (japaneseVoice) {
+                    currentUtterance.voice = japaneseVoice;
+                }
+            }
+
+            currentUtterance.onstart = () => {
+                statusDiv.textContent = '🔊 話しています...';
+                addTranscript(text, 'system');
+                lastSpokenText = text; // 読み上げテキストを記録
+                console.log('TTS開始:', text.substring(0, 30));
+            };
+
+            currentUtterance.onend = () => {
+                statusDiv.textContent = '🎤 聞いています...';
+                currentUtterance = null;
+                // TTS完全終了後、3秒待ってからフラグを解除（マイクが音を拾い続ける時間を確保）
+                setTimeout(() => {
+                    isSpeaking = false;
+                    console.log('TTS終了後3秒経過、音声認識結果の処理を再開');
+                    
+                    // さらに2秒後に lastSpokenText をクリア（新しい入力を受け付ける）
+                    setTimeout(() => {
+                        lastSpokenText = '';
+                        console.log('lastSpokenText をクリア、新しい入力を受付');
+                    }, 2000);
+                }, 3000);
+            };
+
+            currentUtterance.onerror = (event) => {
+                isSpeaking = false; // エラー時は即座にフラグをリセット
+                lastSpokenText = ''; // エラー時もクリア
+                
+                // interrupted と canceled は意図的な中断なのでエラーとして扱わない
+                if (event.error === 'interrupted' || event.error === 'canceled') {
+                    statusDiv.textContent = '🎤 聞いています...';
+                    return;
+                }
+                console.error('TTS エラー:', event);
+                errorDiv.textContent = `読み上げエラー: ${event.error}`;
+                statusDiv.textContent = '🎤 聞いています...';
+            };
+
+            synthesis.speak(currentUtterance);
+        }
+
+        // トランスクリプトを表示に追加
+        function addTranscript(text, type) {
+            const item = document.createElement('div');
+            item.className = `transcript-item ${type === 'system' ? 'speaking' : ''}`;
+            item.textContent = `${type === 'user' ? '👤' : '🤖'} ${text}`;
+            transcriptBox.appendChild(item);
+            transcriptBox.scrollTop = transcriptBox.scrollHeight;
+        }
+
+        // トグルボタンのイベント
+        toggleBtn.addEventListener('click', async () => {
+            if (!isActive) {
+                // 開始
+                errorDiv.textContent = '';
+                
+                // 音声システムをアンロック
+                await unlockSpeech();
+                
+                // マイクへのアクセスを要求（音声認識が自動的に行う）
+                // 音声認識を開始
+                isActive = true;
+                toggleBtn.textContent = '停止';
+                toggleBtn.classList.add('active');
+                transcriptBox.innerHTML = '';
+                initRecognition();
+                
+                try {
+                    recognition.start();
+                    statusDiv.textContent = '🎤 準備完了。話しかけてください';
+                    console.log('音声認識を開始しました。isActive=', isActive, 'isSpeaking=', isSpeaking);
+                } catch (err) {
+                    console.error('音声認識エラー:', err);
+                    if (err.name === 'NotAllowedError') {
+                        errorDiv.textContent = '⚠️ マイクへのアクセスが拒否されました。ブラウザのアドレスバー左側のアイコンからマイクを「許可」に設定してください。';
+                    } else {
+                        errorDiv.textContent = `⚠️ 音声認識エラー: ${err.message}`;
+                    }
+                    isActive = false;
+                    toggleBtn.textContent = '開始';
+                    toggleBtn.classList.remove('active');
+                }
+            } else {
+                // 停止
+                isActive = false;
+                isSpeaking = false; // フラグをリセット
+                isRecognitionRunning = false; // フラグをリセット
+                lastSpokenText = ''; // 読み上げテキストをクリア
+                toggleBtn.textContent = '開始';
+                toggleBtn.classList.remove('active');
+                statusDiv.textContent = 'ボタンを押して開始してください';
+                
+                if (recognition) {
+                    recognition.stop();
+                }
+                if (synthesis.speaking) {
+                    synthesis.cancel();
+                }
+                clearTimeout(silenceTimer);
+                lastTranscript = '';
+                conversationId = ''; // 会話IDをリセット
+                errorDiv.textContent = ''; // エラーメッセージをクリア
+            }
+        });
+    </script>
+</body>
+</html>
